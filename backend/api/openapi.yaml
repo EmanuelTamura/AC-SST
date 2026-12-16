@@ -1,0 +1,851 @@
+openapi: 3.0.3
+info:
+  title: AC-SST API
+  version: 1.0.0
+  description: |
+    API REST/JSON de AC-SST — investigación y análisis causal de accidentes laborales.
+
+    **Autenticación.** `POST /api/auth/login` devuelve un `token` y además fija la cookie HttpOnly `acsst_session`.
+    - Clientes API (Postman, integraciones): envíe `Authorization: Bearer <token>`.
+    - Navegador: la cookie se envía automáticamente; las peticiones que modifican datos autenticadas por cookie deben incluir
+      la cabecera `X-ACSST-Client` (mitigación CSRF).
+
+    **Permisos.** Se validan en el servidor según el rol (`admin`, `investigator`, `supervisor`, `auditor`). Supervisores y
+    auditores solo acceden a las investigaciones autorizadas explícitamente. Los datos personales del trabajador se enmascaran
+    para roles sin `workers:read_sensitive`.
+
+    **Conjuntos de datos.** Los listados aceptan `dataset=real|demo` (por defecto `real`). El caso demostrativo
+    («CASO DEMOSTRATIVO — DATOS FICTICIOS») nunca se mezcla con los registros reales.
+
+    **Errores.** Formato `{ "error": { "code": "codigo", "message": "mensaje", "fields": { "campo": "mensaje" } } }`. Validación: HTTP 422.
+servers:
+  - url: http://localhost:3000
+    description: 'Desarrollo local'
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+tags:
+  - name: Autenticación
+  - name: Usuarios
+  - name: Organizaciones
+  - name: Accidentes
+  - name: Investigaciones
+  - name: Evidencias
+  - name: Análisis causal
+  - name: Asistente IA
+  - name: Acciones
+  - name: Informes
+  - name: Indicadores
+  - name: Auditoría
+  - name: iDempiere
+  - name: Sistema
+
+paths:
+  /api/health:
+    get:
+      tags: [Sistema]
+      summary: 'Estado del servicio y de la base de datos'
+      security: []
+      responses:
+        '200': { description: Servicio operativo, content: { application/json: { schema: { type: object } } } }
+        '503': { description: Base de datos no disponible }
+  /api/catalogs:
+    get:
+      tags: [Sistema]
+      summary: 'Catálogos (tipos de accidente, severidad, jerarquía de controles, etc.)'
+      responses:
+        '200': { description: Catálogos, content: { application/json: { schema: { type: object, additionalProperties: { type: array, items: { $ref: '#/components/schemas/CatalogItem' } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ------------------------------------------------------------------ Autenticación
+  /api/auth/login:
+    post:
+      tags: [Autenticación]
+      summary: 'Iniciar sesión'
+      security: []
+      description: 'Tras 5 intentos fallidos la cuenta se bloquea 15 minutos. Límite de 20 solicitudes cada 5 minutos por IP.'
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email, password], properties: { email: { type: string, format: email }, password: { type: string } } } } }
+      responses:
+        '200':
+          description: 'Sesión iniciada'
+          content: { application/json: { schema: { type: object, properties: { token: { type: string }, expires_in: { type: integer, description: Segundos de validez }, user: { $ref: '#/components/schemas/Principal' }, permissions: { type: array, items: { type: string } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { description: Cuenta bloqueada temporalmente o demasiadas solicitudes desde la IP }
+  /api/auth/logout:
+    post:
+      tags: [Autenticación]
+      summary: 'Cerrar sesión (revoca el token)'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      responses:
+        '204': { description: Sesión cerrada }
+  /api/auth/me:
+    get:
+      tags: [Autenticación]
+      summary: 'Usuario actual y permisos efectivos'
+      responses:
+        '200': { description: Usuario, content: { application/json: { schema: { type: object, properties: { user: { $ref: '#/components/schemas/Principal' }, permissions: { type: array, items: { type: string } } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/auth/forgot-password:
+    post:
+      tags: [Autenticación]
+      summary: 'Solicitar enlace de recuperación'
+      description: 'Responde siempre igual para no revelar si el correo existe. El envío por correo requiere un servicio SMTP (no incluido); fuera de producción el enlace se registra en el log del servidor.'
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { email: { type: string } } } } } }
+      responses:
+        '200': { $ref: '#/components/responses/Message' }
+  /api/auth/reset-password:
+    post:
+      tags: [Autenticación]
+      summary: 'Restablecer contraseña con token de un solo uso'
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [token, password], properties: { token: { type: string }, password: { type: string, description: 'Mínimo 10 caracteres con letras y números' } } } } } }
+      responses:
+        '200': { $ref: '#/components/responses/Message' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /api/auth/change-password:
+    post:
+      tags: [Autenticación]
+      summary: 'Cambiar la propia contraseña (cierra las demás sesiones)'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [current_password, new_password], properties: { current_password: { type: string }, new_password: { type: string } } } } } }
+      responses:
+        '200': { $ref: '#/components/responses/Message' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  # ------------------------------------------------------------------ Usuarios
+  /api/users:
+    get:
+      tags: [Usuarios]
+      summary: 'Listar usuarios (users:manage)'
+      responses:
+        '200': { description: Usuarios, content: { application/json: { schema: { $ref: '#/components/schemas/UserList' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Usuarios]
+      summary: 'Crear usuario'
+      description: 'Si no se envía `password` se genera una contraseña temporal que se devuelve una sola vez en `temporary_password`.'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UserInput' } } } }
+      responses:
+        '201': { description: Creado, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/User' }, temporary_password: { type: string } } } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /api/users/{id}:
+    put:
+      tags: [Usuarios]
+      summary: 'Actualizar nombre, rol o estado (desactivar revoca sus sesiones)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UserInput' } } } }
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /api/users/{id}/reset-link:
+    post:
+      tags: [Usuarios]
+      summary: 'Generar enlace de restablecimiento (60 minutos)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses:
+        '200': { description: Enlace, content: { application/json: { schema: { type: object, properties: { reset_link: { type: string }, expires_in_minutes: { type: integer } } } } } }
+  /api/users/directory:
+    get:
+      tags: [Usuarios]
+      summary: 'Directorio mínimo (id, nombre, rol) para asignar responsables'
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+  /api/roles:
+    get:
+      tags: [Usuarios]
+      summary: 'Roles y permisos'
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+
+  # ------------------------------------------------------------------ Organizaciones
+  /api/companies:
+    get:
+      tags: [Organizaciones]
+      summary: 'Listar empresas'
+      parameters: [{ $ref: '#/components/parameters/Dataset' }]
+      responses:
+        '200': { $ref: '#/components/responses/Data' }
+    post:
+      tags: [Organizaciones]
+      summary: 'Crear empresa (orgs:manage)'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CompanyInput' } } } }
+      responses:
+        '201': { $ref: '#/components/responses/Data' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /api/companies/{id}:
+    put:
+      tags: [Organizaciones]
+      summary: 'Actualizar empresa'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CompanyInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+    delete:
+      tags: [Organizaciones]
+      summary: 'Eliminar empresa sin dependencias (no aplica a empresas demostrativas)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminada }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/companies/{id}/areas:
+    get:
+      tags: [Organizaciones]
+      summary: 'Áreas de una empresa'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Organizaciones]
+      summary: 'Crear área'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string }, description: { type: string } } } } } }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/areas/{id}:
+    put:
+      tags: [Organizaciones]
+      summary: 'Actualizar área'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string }, description: { type: string } } } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    delete:
+      tags: [Organizaciones]
+      summary: 'Eliminar área sin accidentes'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminada }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/companies/{id}/workers:
+    get:
+      tags: [Organizaciones]
+      summary: 'Trabajadores (datos personales enmascarados sin workers:read_sensitive)'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Organizaciones]
+      summary: 'Registrar trabajador (workers:manage)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkerInput' } } } }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '409': { $ref: '#/components/responses/Conflict' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/workers/{id}:
+    put:
+      tags: [Organizaciones]
+      summary: 'Actualizar trabajador'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkerInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    delete:
+      tags: [Organizaciones]
+      summary: 'Eliminar trabajador no vinculado a accidentes'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminado }, '409': { $ref: '#/components/responses/Conflict' } }
+
+  # ------------------------------------------------------------------ Accidentes
+  /api/accidents:
+    get:
+      tags: [Accidentes]
+      summary: 'Listar accidentes accesibles'
+      parameters:
+        - { $ref: '#/components/parameters/Dataset' }
+        - { name: q, in: query, schema: { type: string }, description: "Búsqueda en código, relato y lugar" }
+        - { name: company_id, in: query, schema: { type: integer } }
+        - { name: area_id, in: query, schema: { type: integer } }
+        - { name: accident_type, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [abierta, en_analisis, en_revision, cerrada] } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: Accidentes, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Accident' } } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Accidentes]
+      summary: 'Registrar accidente (abre su investigación en la misma transacción)'
+      description: 'El código se asigna automáticamente (AC-AAAA-NNNN o DEMO-AAAA-NNNN). El carácter demostrativo se hereda de la empresa.'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AccidentInput' } } } }
+      responses:
+        '201': { description: Creado, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Accident' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Validation' }
+  /api/accidents/{id}:
+    get:
+      tags: [Accidentes]
+      summary: 'Detalle del accidente (incluye trabajador, enmascarado según permisos)'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' } }
+    put:
+      tags: [Accidentes]
+      summary: 'Actualizar accidente (no permitido con la investigación cerrada)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AccidentInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' }, '409': { $ref: '#/components/responses/Conflict' }, '422': { $ref: '#/components/responses/Validation' } }
+    delete:
+      tags: [Accidentes]
+      summary: 'Eliminar accidente y su expediente (solo administrador)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminado }, '403': { $ref: '#/components/responses/Forbidden' } }
+
+  # ------------------------------------------------------------------ Investigaciones
+  /api/investigations:
+    get:
+      tags: [Investigaciones]
+      summary: 'Listar investigaciones accesibles'
+      parameters: [{ $ref: '#/components/parameters/Dataset' }, { name: status, in: query, schema: { type: string } }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+  /api/investigations/{id}:
+    get:
+      tags: [Investigaciones]
+      summary: 'Detalle con contadores'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Investigación, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Investigation' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      tags: [Investigaciones]
+      summary: 'Actualizar equipo, reconstrucción, factores, conclusiones y recomendaciones'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/InvestigationInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/investigations/{id}/status:
+    post:
+      tags: [Investigaciones]
+      summary: 'Cambiar estado (abierta → en_analisis → en_revision → cerrada; reapertura con motivo)'
+      description: 'El cierre exige al menos un análisis, una causa confirmada, conclusiones y una acción.'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string }, reason: { type: string } } } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' }, '400': { $ref: '#/components/responses/BadRequest' }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/investigations/{id}/access:
+    get:
+      tags: [Investigaciones]
+      summary: 'Supervisores/auditores con acceso'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Investigaciones]
+      summary: 'Conceder acceso'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [user_id], properties: { user_id: { type: integer } } } } } }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '400': { $ref: '#/components/responses/BadRequest' } }
+  /api/investigations/{id}/access/{userId}:
+    delete:
+      tags: [Investigaciones]
+      summary: 'Revocar acceso'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { name: userId, in: path, required: true, schema: { type: integer } }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Revocado } }
+  /api/investigations/{id}/hypotheses:
+    get:
+      tags: [Investigaciones]
+      summary: 'Hipótesis'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Investigaciones]
+      summary: 'Registrar hipótesis'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/HypothesisInput' } } } }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/hypotheses/{id}:
+    put:
+      tags: [Investigaciones]
+      summary: 'Actualizar / verificar hipótesis (confirmar exige evidencia y notas)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/HypothesisInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+    delete:
+      tags: [Investigaciones]
+      summary: 'Eliminar hipótesis'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminada } }
+  /api/investigations/{id}/causes:
+    get:
+      tags: [Investigaciones]
+      summary: 'Causas identificadas'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Investigaciones]
+      summary: 'Registrar causa'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CauseInput' } } } }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/causes/{id}:
+    put:
+      tags: [Investigaciones]
+      summary: 'Actualizar causa'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CauseInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    delete:
+      tags: [Investigaciones]
+      summary: 'Eliminar causa'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminada } }
+
+  # ------------------------------------------------------------------ Evidencias
+  /api/investigations/{id}/evidence:
+    get:
+      tags: [Evidencias]
+      summary: 'Listar evidencias'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Evidencias]
+      summary: 'Cargar evidencia (multipart)'
+      description: 'El archivo se almacena fuera de la base de datos con huella SHA-256. Extensiones permitidas: imágenes, PDF, TXT/CSV, documentos de oficina, audio y video. Tamaño máximo MAX_UPLOAD_MB.'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, kind, title]
+              properties:
+                file: { type: string, format: binary }
+                kind: { type: string, enum: [fotografia, documento, declaracion, registro_inspeccion, video, otro] }
+                title: { type: string }
+                description: { type: string }
+                collected_at: { type: string, format: date }
+                collected_by: { type: string }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '400': { description: Archivo demasiado grande o tipo no permitido }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/evidence/{id}:
+    put:
+      tags: [Evidencias]
+      summary: 'Actualizar metadatos'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { kind: { type: string }, title: { type: string }, description: { type: string }, collected_at: { type: string, format: date }, collected_by: { type: string } } } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    delete:
+      tags: [Evidencias]
+      summary: 'Eliminar evidencia y su archivo'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminada } }
+  /api/evidence/{id}/file:
+    get:
+      tags: [Evidencias]
+      summary: 'Descargar archivo (queda registrado en auditoría)'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { description: Archivo, content: { application/octet-stream: { schema: { type: string, format: binary } } } } }
+
+  # ------------------------------------------------------------------ Análisis causal
+  /api/investigations/{id}/analyses:
+    get:
+      tags: [Análisis causal]
+      summary: 'Análisis de la investigación'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Análisis causal]
+      summary: 'Crear análisis (loss_causation | cause_tree | five_whys)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [methodology_code, title, problem_statement], properties: { methodology_code: { type: string, enum: [loss_causation, cause_tree, five_whys] }, title: { type: string }, problem_statement: { type: string } } } } } }
+      responses: { '201': { $ref: '#/components/responses/Analysis' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/analyses/{id}:
+    get:
+      tags: [Análisis causal]
+      summary: 'Análisis completo con nodos, vínculos, porqués y hallazgos de validación metodológica'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Analysis' } }
+    put:
+      tags: [Análisis causal]
+      summary: 'Actualizar título, problema y estado (borrador | en_revision | validado)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { title: { type: string }, problem_statement: { type: string }, status: { type: string } } } } } }
+      responses: { '200': { $ref: '#/components/responses/Analysis' } }
+    delete:
+      tags: [Análisis causal]
+      summary: 'Eliminar análisis'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminado } }
+  /api/analyses/{id}/nodes:
+    post:
+      tags: [Análisis causal]
+      summary: 'Agregar nodo (Causalidad de Pérdidas o Árbol de Causas)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/NodeInput' } } } }
+      responses: { '201': { $ref: '#/components/responses/Analysis' }, '400': { $ref: '#/components/responses/BadRequest' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/nodes/{id}:
+    put:
+      tags: [Análisis causal]
+      summary: 'Actualizar nodo'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/NodeInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Analysis' } }
+    delete:
+      tags: [Análisis causal]
+      summary: 'Eliminar nodo y sus vínculos'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '200': { $ref: '#/components/responses/Analysis' } }
+  /api/analyses/{id}/links:
+    post:
+      tags: [Análisis causal]
+      summary: 'Vincular nodos (causa → efecto / antecedente → consecuencia)'
+      description: 'En Causalidad de Pérdidas solo se vincula con el nivel siguiente; en el Árbol de Causas se rechazan ciclos y el hecho final no puede ser antecedente.'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [from_node_id, to_node_id], properties: { from_node_id: { type: integer }, to_node_id: { type: integer } } } } } }
+      responses: { '201': { $ref: '#/components/responses/Analysis' }, '400': { $ref: '#/components/responses/BadRequest' }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/links/{id}:
+    delete:
+      tags: [Análisis causal]
+      summary: 'Eliminar vínculo'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '200': { $ref: '#/components/responses/Analysis' } }
+  /api/analyses/{id}/whys:
+    post:
+      tags: [Análisis causal]
+      summary: 'Agregar «¿por qué?» (parent_id permite ramificar; sin límite de cinco niveles)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WhyInput' } } } }
+      responses: { '201': { $ref: '#/components/responses/Analysis' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/whys/{id}:
+    put:
+      tags: [Análisis causal]
+      summary: 'Actualizar «¿por qué?»'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WhyInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Analysis' } }
+    delete:
+      tags: [Análisis causal]
+      summary: 'Eliminar «¿por qué?» y sus ramas'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '200': { $ref: '#/components/responses/Analysis' } }
+
+  # ------------------------------------------------------------------ Asistente IA
+  /api/ai/status:
+    get:
+      tags: [Asistente IA]
+      summary: 'Modo del asistente (ia | demostrativo) y tareas disponibles'
+      responses: { '200': { description: Estado, content: { application/json: { schema: { type: object, properties: { mode: { type: string, enum: [ia, demostrativo] }, provider: { type: string }, model: { type: string }, notice: { type: string }, tasks: { type: array, items: { $ref: '#/components/schemas/CatalogItem' } } } } } } } }
+  /api/investigations/{id}/ai:
+    get:
+      tags: [Asistente IA]
+      summary: 'Sugerencias y ejecuciones'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { description: Sugerencias, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Suggestion' } }, runs: { type: array, items: { type: object } } } } } } } }
+  /api/investigations/{id}/ai/run:
+    post:
+      tags: [Asistente IA]
+      summary: 'Ejecutar tarea del asistente'
+      description: 'Sin ANTHROPIC_API_KEY se usa el modo demostrativo, cuyas salidas se identifican como «no generadas por IA».'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [task], properties: { task: { type: string, enum: [descripcion, evidencias, causas, medidas, coherencia] } } } } } }
+      responses:
+        '201': { description: Ejecutada, content: { application/json: { schema: { type: object, properties: { run_id: { type: integer }, mode: { type: string }, summary: { type: string }, count: { type: integer } } } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { description: Error del proveedor de IA (queda registrado) }
+  /api/ai/suggestions/{id}:
+    patch:
+      tags: [Asistente IA]
+      summary: 'Revisar sugerencia (pendiente | aceptada | modificada | rechazada | confirmada)'
+      description: '«confirmada» y «rechazada» exigen notas del revisor; «modificada» exige el texto corregido.'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string }, modified_content: { type: string }, reviewer_notes: { type: string } } } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/ai/suggestions/{id}/promote:
+    post:
+      tags: [Asistente IA]
+      summary: 'Registrar una sugerencia aceptada/modificada como hipótesis pendiente de verificación'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '201': { description: Hipótesis creada, content: { application/json: { schema: { type: object, properties: { hypothesis_id: { type: integer } } } } } }, '409': { $ref: '#/components/responses/Conflict' } }
+
+  # ------------------------------------------------------------------ Acciones
+  /api/actions:
+    get:
+      tags: [Acciones]
+      summary: 'Acciones de todas las investigaciones accesibles'
+      parameters: [{ $ref: '#/components/parameters/Dataset' }, { name: status, in: query, schema: { type: string } }, { name: overdue, in: query, schema: { type: string, enum: ['true'] } }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+  /api/investigations/{id}/actions:
+    get:
+      tags: [Acciones]
+      summary: 'Plan de acción con recomendaciones de la jerarquía de controles'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { description: Acciones, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Action' } }, advice: { type: array, items: { type: string } } } } } } } }
+    post:
+      tags: [Acciones]
+      summary: 'Crear acción (una correctiva debe vincular la causa que corrige)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ActionInput' } } } }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/actions/{id}:
+    put:
+      tags: [Acciones]
+      summary: 'Actualizar acción (estado solo cancelar/reactivar; el avance se registra con seguimientos)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ActionInput' } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    delete:
+      tags: [Acciones]
+      summary: 'Eliminar acción'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '204': { description: Eliminada } }
+  /api/actions/{id}/followups:
+    get:
+      tags: [Acciones]
+      summary: 'Historial de seguimiento'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Acciones]
+      summary: 'Registrar avance (implementada exige 100 % y evidencia de cumplimiento)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [note, progress_pct, status], properties: { note: { type: string }, progress_pct: { type: integer, minimum: 0, maximum: 100 }, status: { type: string, enum: [planificada, en_progreso, implementada] }, compliance_evidence: { type: string } } } } } }
+      responses: { '201': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+  /api/actions/{id}/verify:
+    post:
+      tags: [Acciones]
+      summary: 'Verificar eficacia (solo acciones implementadas; no eficaz la devuelve a en_progreso)'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [effectiveness, notes], properties: { effectiveness: { type: string, enum: [eficaz, no_eficaz] }, notes: { type: string } } } } } }
+      responses: { '200': { $ref: '#/components/responses/Data' }, '422': { $ref: '#/components/responses/Validation' } }
+
+  # ------------------------------------------------------------------ Informes
+  /api/investigations/{id}/reports:
+    get:
+      tags: [Informes]
+      summary: 'Versiones del informe final'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+    post:
+      tags: [Informes]
+      summary: 'Generar nueva versión del informe en PDF'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '201': { $ref: '#/components/responses/Data' } }
+  /api/reports/{id}/file:
+    get:
+      tags: [Informes]
+      summary: 'Descargar PDF'
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses: { '200': { description: PDF, content: { application/pdf: { schema: { type: string, format: binary } } } } }
+
+  # ------------------------------------------------------------------ Indicadores y auditoría
+  /api/stats/dashboard:
+    get:
+      tags: [Indicadores]
+      summary: 'Indicadores calculados en PostgreSQL'
+      parameters:
+        - { $ref: '#/components/parameters/Dataset' }
+        - { name: company_id, in: query, schema: { type: integer } }
+        - { name: area_id, in: query, schema: { type: integer } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: accident_type, in: query, schema: { type: string } }
+      responses: { '200': { description: Indicadores, content: { application/json: { schema: { $ref: '#/components/schemas/Dashboard' } } } } }
+  /api/audit:
+    get:
+      tags: [Auditoría]
+      summary: 'Bitácora de auditoría (audit:read)'
+      parameters: [{ name: entity, in: query, schema: { type: string } }, { name: entity_id, in: query, schema: { type: string } }, { name: limit, in: query, schema: { type: integer, maximum: 500 } }]
+      responses: { '200': { $ref: '#/components/responses/Data' }, '403': { $ref: '#/components/responses/Forbidden' } }
+
+  # ------------------------------------------------------------------ iDempiere
+  /api/integrations/idempiere/status:
+    get:
+      tags: [iDempiere]
+      summary: 'Modo (disabled | mock | rest), configuración no sensible y resumen de la bitácora'
+      responses: { '200': { description: Estado, content: { application/json: { schema: { type: object } } } } }
+  /api/integrations/idempiere/test:
+    post:
+      tags: [iDempiere]
+      summary: 'Probar autenticación contra iDempiere'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '200': { description: Conexión correcta }, '502': { description: Error de iDempiere (registrado en la bitácora) } }
+  /api/integrations/idempiere/import/organizations:
+    post:
+      tags: [iDempiere]
+      summary: 'Importar organizaciones (AD_Org) como empresas'
+      description: 'Con el adaptador de pruebas (mock) se importan como datos demostrativos.'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '200': { description: Resultado, content: { application/json: { schema: { type: object, properties: { received: { type: integer }, created: { type: integer }, updated: { type: integer }, adapter: { type: string } } } } } }, '502': { description: Error de iDempiere } }
+  /api/integrations/idempiere/import/employees:
+    post:
+      tags: [iDempiere]
+      summary: 'Importar empleados (C_BPartner con IsEmployee) a una empresa'
+      parameters: [{ $ref: '#/components/parameters/ClientHeader' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [company_id], properties: { company_id: { type: integer } } } } } }
+      responses: { '200': { description: Resultado }, '400': { $ref: '#/components/responses/BadRequest' }, '502': { description: Error de iDempiere } }
+  /api/integrations/idempiere/export/actions/{id}:
+    post:
+      tags: [iDempiere]
+      summary: 'Exportar acción como solicitud (R_Request) con control de duplicidad'
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/ClientHeader' }]
+      responses: { '200': { description: Exportada, content: { application/json: { schema: { type: object, properties: { external_id: { type: string }, adapter: { type: string } } } } } }, '409': { $ref: '#/components/responses/Conflict' } }
+  /api/integrations/idempiere/logs:
+    get:
+      tags: [iDempiere]
+      summary: 'Bitácora de intercambios (credenciales redactadas)'
+      responses: { '200': { $ref: '#/components/responses/Data' } }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, description: Token devuelto por /api/auth/login }
+    cookieAuth: { type: apiKey, in: cookie, name: acsst_session }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+    Dataset: { name: dataset, in: query, schema: { type: string, enum: [real, demo], default: real } }
+    ClientHeader:
+      name: X-ACSST-Client
+      in: header
+      required: false
+      description: 'Obligatoria en operaciones de escritura autenticadas con cookie (navegador). No es necesaria con Bearer.'
+      schema: { type: string, example: postman }
+  responses:
+    Data: { description: OK, content: { application/json: { schema: { type: object, properties: { data: {} } } } } }
+    Analysis: { description: Análisis completo, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/AnalysisFull' } } } } } }
+    Message: { description: OK, content: { application/json: { schema: { type: object, properties: { message: { type: string } } } } } }
+    BadRequest: { description: Solicitud inválida, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Unauthorized: { description: No autenticado, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: Sin permiso, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: No encontrado, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: Conflicto con el estado actual, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Validation: { description: Errores de validación, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            fields: { type: object, additionalProperties: { type: string } }
+    CatalogItem: { type: object, properties: { code: { type: string }, label: { type: string }, hint: { type: string } } }
+    Principal: { type: object, properties: { id: { type: integer }, email: { type: string }, full_name: { type: string }, role: { type: string }, must_change_password: { type: boolean } } }
+    User:
+      type: object
+      properties: { id: { type: integer }, email: { type: string }, full_name: { type: string }, role: { type: string }, role_name: { type: string }, active: { type: boolean }, must_change_password: { type: boolean }, last_login_at: { type: string, format: date-time, nullable: true } }
+    UserList: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/User' } } } }
+    UserInput:
+      type: object
+      required: [full_name, role]
+      properties: { email: { type: string }, full_name: { type: string }, role: { type: string, enum: [admin, investigator, supervisor, auditor] }, active: { type: boolean }, password: { type: string } }
+    CompanyInput: { type: object, required: [name], properties: { name: { type: string }, tax_id: { type: string }, sector: { type: string }, address: { type: string } } }
+    WorkerInput:
+      type: object
+      required: [full_name, document_number]
+      properties: { area_id: { type: integer, nullable: true }, document_number: { type: string }, full_name: { type: string }, job_title: { type: string }, birth_date: { type: string, format: date }, hire_date: { type: string, format: date }, phone: { type: string } }
+    AccidentInput:
+      type: object
+      required: [occurred_at, company_id, narrative, accident_type, severity]
+      properties:
+        occurred_at: { type: string, format: date-time, description: 'RFC 3339; no puede ser futura' }
+        company_id: { type: integer }
+        area_id: { type: integer, nullable: true }
+        specific_location: { type: string }
+        job_position: { type: string }
+        worker_id: { type: integer, nullable: true }
+        narrative: { type: string, minLength: 30 }
+        activity: { type: string }
+        equipment: { type: string }
+        environment_conditions: { type: string }
+        event_sequence: { type: string }
+        witnesses: { type: string }
+        accident_type: { type: string }
+        injury_type: { type: string }
+        body_part: { type: string }
+        severity: { type: string }
+        rest_days: { type: integer, minimum: 0 }
+    Accident:
+      allOf:
+        - $ref: '#/components/schemas/AccidentInput'
+        - type: object
+          properties: { id: { type: integer }, code: { type: string }, company_name: { type: string }, area_name: { type: string, nullable: true }, is_demo: { type: boolean }, investigation_id: { type: integer }, investigation_status: { type: string } }
+    InvestigationInput:
+      type: object
+      properties: { lead_investigator_id: { type: integer, nullable: true }, team: { type: string }, facts_reconstruction: { type: string }, contributing_factors: { type: string }, conclusions: { type: string }, recommendations: { type: string } }
+    Investigation:
+      allOf:
+        - $ref: '#/components/schemas/InvestigationInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            accident_id: { type: integer }
+            accident_code: { type: string }
+            is_demo: { type: boolean }
+            status: { type: string, enum: [abierta, en_analisis, en_revision, cerrada] }
+            counts: { type: object, additionalProperties: { type: integer } }
+    HypothesisInput:
+      type: object
+      required: [statement]
+      properties: { statement: { type: string }, status: { type: string, enum: [pendiente_verificacion, confirmada, descartada] }, verification_notes: { type: string }, evidence_ids: { type: array, items: { type: integer } } }
+    CauseInput:
+      type: object
+      required: [cause_level, description]
+      properties: { cause_level: { type: string, enum: [acto_subestandar, condicion_subestandar, factor_personal, factor_trabajo, falta_control] }, description: { type: string }, verification: { type: string, enum: [confirmada, hipotesis, descartada] }, analysis_id: { type: integer, nullable: true } }
+    NodeInput:
+      type: object
+      required: [level, description]
+      properties:
+        level: { type: string, description: 'Pérdidas: falta_control | causa_basica | causa_inmediata | accidente | perdida. Árbol: hecho_final | antecedente' }
+        category: { type: string, description: Categoría del catálogo loss_category coherente con el nivel }
+        description: { type: string }
+        verification: { type: string, enum: [hecho_comprobado, hipotesis, descartado] }
+        is_variation: { type: boolean }
+        position: { type: integer }
+        evidence_ids: { type: array, items: { type: integer } }
+    WhyInput:
+      type: object
+      required: [question]
+      properties: { parent_id: { type: integer, nullable: true }, question: { type: string }, answer: { type: string }, verification: { type: string }, is_root_cause: { type: boolean }, intervention_opportunity: { type: string }, position: { type: integer }, evidence_ids: { type: array, items: { type: integer } } }
+    AnalysisFull:
+      type: object
+      properties:
+        id: { type: integer }
+        methodology_code: { type: string }
+        title: { type: string }
+        problem_statement: { type: string }
+        status: { type: string }
+        nodes: { type: array, items: { type: object } }
+        links: { type: array, items: { type: object, properties: { id: { type: integer }, from_node_id: { type: integer }, to_node_id: { type: integer } } } }
+        whys: { type: array, items: { type: object } }
+        findings: { type: array, items: { type: object, properties: { level: { type: string, enum: [error, advertencia, info] }, message: { type: string } } } }
+    Suggestion:
+      type: object
+      properties:
+        id: { type: integer }
+        run_mode: { type: string, enum: [ia, demostrativo] }
+        kind: { type: string }
+        statement_type: { type: string, enum: [hecho, inferencia, hipotesis, pregunta, recomendacion] }
+        content: { type: string }
+        rationale: { type: string }
+        supported_by: { type: string }
+        evidence_ids: { type: array, items: { type: integer } }
+        insufficient_info: { type: boolean }
+        status: { type: string, enum: [pendiente, aceptada, modificada, rechazada, confirmada] }
+    ActionInput:
+      type: object
+      required: [action_type, description, control_level, responsible_name, start_date, due_date]
+      properties:
+        cause_id: { type: integer, nullable: true }
+        action_type: { type: string, enum: [correctiva, preventiva] }
+        description: { type: string }
+        control_level: { type: string, enum: [eliminacion, sustitucion, ingenieria, administrativo, epp] }
+        responsible_name: { type: string }
+        responsible_user_id: { type: integer, nullable: true }
+        start_date: { type: string, format: date }
+        due_date: { type: string, format: date }
+        resources: { type: string }
+        compliance_evidence: { type: string }
+        compliance_evidence_id: { type: integer, nullable: true }
+        status: { type: string }
+    Action:
+      allOf:
+        - $ref: '#/components/schemas/ActionInput'
+        - type: object
+          properties: { id: { type: integer }, investigation_id: { type: integer }, accident_code: { type: string }, progress: { type: integer }, overdue: { type: boolean }, effectiveness: { type: string }, external_id: { type: string, nullable: true } }
+    Bucket: { type: object, properties: { code: { type: string }, label: { type: string }, count: { type: integer } } }
+    Dashboard:
+      type: object
+      properties:
+        totals: { type: object, properties: { accidents: { type: integer }, investigated: { type: integer }, closed: { type: integer }, completion_pct: { type: number }, rest_days: { type: integer }, pending_actions: { type: integer }, overdue_actions: { type: integer }, verified_actions: { type: integer }, pending_hypotheses: { type: integer } } }
+        by_type: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        by_severity: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        by_area: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        by_status: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        by_period: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        causes_by_level: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        causes_by_category: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        top_causes: { type: array, items: { $ref: '#/components/schemas/Bucket' } }
+        actions_by_level: { type: array, items: { $ref: '#/components/schemas/Bucket' } }

@@ -1,29 +1,26 @@
 {
-  "name": "nextcollege-masterclass-scaffold",
+  "name": "ac-sst",
   "version": "1.0.0",
   "private": true,
-  "description": "Scaffold profesional y Template Repository para webinars y masterclasses: E-commerce (Astro), PWA (React), Admin Dashboard (React), Node.js API y MySQL con CI/CD automatizado en Dokploy.",
+  "description": "AC-SST: sistema para la investigación y el análisis causal de accidentes laborales. Monolito modular con backend Go + PostgreSQL y frontends Astro (portal), React (web) y React PWA (campo).",
   "scripts": {
-    "install:all": "npm install --prefix apps/ecommerce && npm install --prefix apps/pwa && npm install --prefix apps/admin && npm install --prefix server",
-    "build:ecommerce": "npm run build --prefix apps/ecommerce",
+    "install:all": "npm install --prefix apps/portal && npm install --prefix apps/pwa && npm install --prefix apps/admin",
+    "build:portal": "npm run build --prefix apps/portal",
     "build:pwa": "npm run build --prefix apps/pwa",
-    "build:admin": "npm run build --prefix apps/admin",
-    "build:all": "npm run build:ecommerce && npm run build:pwa && npm run build:admin && node -e \"const fs=require('fs'); fs.mkdirSync('server/public', {recursive:true}); fs.cpSync('apps/ecommerce/dist', 'server/public/ecommerce', {recursive:true}); fs.cpSync('apps/pwa/dist', 'server/public/pwa', {recursive:true}); fs.cpSync('apps/admin/dist', 'server/public/admin', {recursive:true}); console.log('✅ Artefactos sincronizados en server/public');\"",
-    "server": "node server/src/app.js",
-    "start": "node server/src/app.js"
+    "build:web": "npm run build --prefix apps/admin",
+    "build:frontends": "npm run build:portal && npm run build:pwa && npm run build:web && node -e \"const fs=require('fs'); fs.rmSync('public',{recursive:true,force:true}); fs.mkdirSync('public',{recursive:true}); fs.cpSync('apps/portal/dist','public/portal',{recursive:true}); fs.cpSync('apps/pwa/dist','public/pwa',{recursive:true}); fs.cpSync('apps/admin/dist','public/admin',{recursive:true}); console.log('Frontends copiados en public/');\"",
+    "build:backend": "cd backend && go build -o ../bin/acsst ./cmd/acsst",
+    "build:all": "npm run build:frontends && npm run build:backend",
+    "db:up": "docker compose up -d db",
+    "start": "cd backend && go run ./cmd/acsst",
+    "dev:web": "npm run dev --prefix apps/admin",
+    "dev:pwa": "npm run dev --prefix apps/pwa",
+    "dev:portal": "npm run dev --prefix apps/portal",
+    "test": "cd backend && go test ./...",
+    "test:integration": "cd backend && go test -tags=integration -count=1 ./tests/...",
+    "lint": "cd backend && go vet ./..."
   },
-  "keywords": [
-    "template-repository",
-    "scaffold",
-    "masterclass",
-    "dokploy",
-    "cicd",
-    "astro",
-    "react",
-    "pwa",
-    "nodejs",
-    "mysql"
-  ],
+  "keywords": ["sst", "seguridad-y-salud-en-el-trabajo", "investigacion-de-accidentes", "analisis-causal", "go", "postgresql", "react", "astro", "pwa"],
   "author": "Pablo Valdivia",
   "license": "MIT"
 }

@@ -1,0 +1,43 @@
+# AC-SST · ejecución reproducible (backend Go + PostgreSQL)
+#   Desarrollo (solo base de datos):  docker compose up -d db
+#   Sistema completo:                 docker compose up -d --build
+# Las variables se leen de .env (copie .env.example). No incluya credenciales reales en el repositorio.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-acsst}
+      POSTGRES_USER: ${DB_USER:-acsst}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Defina DB_PASSWORD en .env}
+    ports:
+      - "${DB_PORT_HOST:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-acsst} -d ${DB_NAME:-acsst}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      PORT: "3000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      STORAGE_DIR: /data/uploads
+      PUBLIC_DIR: /app/public
+    ports:
+      - "${APP_PORT_HOST:-3000}:3000"
+    volumes:
+      - uploads:/data/uploads
+
+volumes:
+  pgdata:
+  uploads:

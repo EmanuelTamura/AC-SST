@@ -1,53 +1,65 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useAuth } from './state';
+import { Spinner } from './ui';
+import Layout from './Layout';
+import { ChangePassword, ForgotPassword, Login, ResetPassword } from './pages/Auth';
+import Dashboard from './pages/Dashboard';
+import Accidents from './pages/Accidents';
+import AccidentForm from './pages/AccidentForm';
+import Investigation from './pages/Investigation';
+import ActionsTracking from './pages/ActionsTracking';
+import Users from './pages/admin/Users';
+import Organizations from './pages/admin/Organizations';
+import Audit from './pages/admin/Audit';
+import Integration from './pages/admin/Integration';
 
-export default function App() {
-  const [serverHealth, setServerHealth] = useState(null);
-
-  useEffect(() => {
-    fetch('/api/health')
-      .then(res => res.json())
-      .then(data => setServerHealth(data))
-      .catch(err => console.error(err));
-  }, []);
-
-  return (
-    <div style={{ display: 'flex', minHeight: '100vh', background: '#0b0f19', color: '#f8fafc', alignItems: 'center', justifyContent: 'center', padding: '24px' }}>
-      <div style={{ maxWidth: '580px', width: '100%', textAlign: 'center', background: '#111827', border: '1px solid #1f2937', borderRadius: '16px', padding: '44px 36px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.5)' }}>
-        <div style={{ display: 'inline-block', background: 'rgba(56, 189, 248, 0.1)', color: '#38bdf8', padding: '6px 14px', borderRadius: '9999px', fontSize: '0.8rem', fontWeight: '700', marginBottom: '18px' }}>
-          ⚙️ PANEL DE CONTROL &bull; SCAFFOLD
-        </div>
-        
-        <h1 style={{ fontSize: '2.5rem', fontWeight: '800', marginBottom: '12px', lineHeight: '1.2' }}>
-          Bienvenidos a NextCollege
-        </h1>
-        
-        <p style={{ color: '#94a3b8', fontSize: '1.05rem', lineHeight: '1.6', marginBottom: '32px' }}>
-          Panel administrativo base listo para generar módulos, tablas y métricas en vivo con Inteligencia Artificial.
-        </p>
-
-        {/* Database Status Card */}
-        <div style={{ background: '#172033', border: '1px solid #1f2937', borderRadius: '12px', padding: '18px', marginBottom: '32px', textAlign: 'left' }}>
-          <div style={{ fontSize: '0.8rem', color: '#94a3b8', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: '700' }}>
-            Estado de Conexión a Base de Datos
-          </div>
-          <div style={{ fontSize: '1.25rem', fontWeight: '800', color: serverHealth?.database?.connected ? '#10b981' : '#f59e0b' }}>
-            {serverHealth?.database?.mode === 'mysql' ? '🐬 Conectado a MySQL' : '⚡ Operando en Modo In-Memory'}
-          </div>
-          <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '4px' }}>
-            Host: {serverHealth?.database?.host || 'Auto'} &bull; Base de Datos: {serverHealth?.database?.database || 'demo'}
-          </div>
-        </div>
-
-        {/* Links */}
-        <div style={{ display: 'flex', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' }}>
-          <a href="/" style={{ background: '#2563eb', color: 'white', textDecoration: 'none', padding: '12px 24px', borderRadius: '8px', fontWeight: '600', fontSize: '0.9rem', transition: 'background 0.2s' }}>
-            🌐 Ir al E-commerce
-          </a>
-          <a href="/app" style={{ background: '#1f2937', color: 'white', textDecoration: 'none', padding: '12px 24px', borderRadius: '8px', fontWeight: '600', fontSize: '0.9rem', border: '1px solid #374151' }}>
-            📱 Ir a PWA Mobile
-          </a>
+function Protected({ perm, children }) {
+  const { user, loading, can } = useAuth();
+  const loc = useLocation();
+  if (loading) return <Spinner label="Verificando sesión…" />;
+  if (!user) return <Navigate to="/login" replace state={{ from: loc.pathname + loc.search }} />;
+  if (user.must_change_password && loc.pathname !== '/cuenta') return <Navigate to="/cuenta" replace />;
+  if (perm && !can(perm))
+    return (
+      <div className="alert alert-error" role="alert">
+        <div>
+          <strong>Acceso denegado</strong>
+          <div>Su rol no tiene permiso para acceder a esta sección.</div>
         </div>
       </div>
-    </div>
+    );
+  return children;
+}
+
+export default function App() {
+  const { user, loading } = useAuth();
+  if (loading) return <Spinner label="Cargando AC-SST…" />;
+  return (
+    <Routes>
+      <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />
+      <Route path="/recuperar" element={<ForgotPassword />} />
+      <Route path="/restablecer" element={<ResetPassword />} />
+      <Route
+        element={
+          <Protected>
+            <Layout />
+          </Protected>
+        }
+      >
+        <Route index element={<Protected perm="stats:read"><Dashboard /></Protected>} />
+        <Route path="accidentes" element={<Accidents />} />
+        <Route path="accidentes/nuevo" element={<Protected perm="accidents:write"><AccidentForm /></Protected>} />
+        <Route path="accidentes/:id/editar" element={<Protected perm="accidents:write"><AccidentForm /></Protected>} />
+        <Route path="investigaciones/:id" element={<Investigation />} />
+        <Route path="acciones" element={<ActionsTracking />} />
+        <Route path="usuarios" element={<Protected perm="users:manage"><Users /></Protected>} />
+        <Route path="organizaciones" element={<Protected perm="orgs:read"><Organizations /></Protected>} />
+        <Route path="auditoria" element={<Protected perm="audit:read"><Audit /></Protected>} />
+        <Route path="integracion" element={<Protected perm="integration:manage"><Integration /></Protected>} />
+        <Route path="cuenta" element={<ChangePassword />} />
+        <Route path="*" element={<div className="empty"><strong>Página no encontrada</strong></div>} />
+      </Route>
+    </Routes>
   );
 }

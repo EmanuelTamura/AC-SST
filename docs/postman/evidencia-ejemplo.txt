@@ -1,0 +1,1 @@
+Archivo de evidencia de ejemplo para las pruebas de la API de AC-SST (datos ficticios).

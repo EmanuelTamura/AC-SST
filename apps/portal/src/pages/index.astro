@@ -1,0 +1,73 @@
+---
+// Portal de entrada de AC-SST (página estática servida en / por el backend Go).
+const modules = [
+  { title: 'Registro de accidentes', text: 'Información general, descripción del suceso, consecuencias y evidencias con control de acceso a los datos del trabajador.' },
+  { title: 'Modelo de Causalidad de Pérdidas', text: 'Falta de control, causas básicas, causas inmediatas, accidente y pérdida, con validación de la cadena causal.' },
+  { title: 'Árbol de Causas', text: 'Representación gráfica del hecho final y sus antecedentes: cadena, conjunción y disyunción; hechos y hipótesis diferenciados.' },
+  { title: 'Cinco Porqués', text: 'Preguntas encadenadas con ramificaciones hasta las causas subyacentes, sin limitarse a cinco niveles.' },
+  { title: 'Asistente de apoyo', text: 'Sugerencias que distinguen hechos, inferencias e hipótesis y requieren revisión del investigador. Modo demostrativo identificado cuando no hay IA configurada.' },
+  { title: 'Plan de acción e informe', text: 'Jerarquía de controles, seguimiento, verificación de eficacia e informe final en PDF con versiones.' },
+];
+---
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b2a5b" />
+    <title>AC-SST — Investigación y análisis causal de accidentes laborales</title>
+    <style>
+      :root { --primary: #0b2a5b; --accent: #38a9e0; --border: #dbe3ee; --text: #13213a; --muted: #4a5a74; }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: var(--text); background: #fff; line-height: 1.55; }
+      header { background: var(--primary); color: #fff; padding: 64px 24px 56px; }
+      .wrap { max-width: 1080px; margin: 0 auto; }
+      .tag { color: var(--accent); font-weight: 700; letter-spacing: .1em; font-size: .8rem; }
+      h1 { font-size: clamp(1.8rem, 4vw, 2.8rem); line-height: 1.15; margin: 10px 0 14px; max-width: 760px; }
+      header p { color: #cfe3f4; max-width: 680px; font-size: 1.05rem; }
+      .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 28px; }
+      .btn { display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 700; text-decoration: none; }
+      .btn-primary { background: var(--accent); color: var(--primary); }
+      .btn-ghost { border: 1px solid rgba(255,255,255,.4); color: #fff; }
+      main { padding: 48px 24px; }
+      h2 { color: var(--primary); margin-bottom: 18px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+      .card { border: 1px solid var(--border); border-radius: 12px; padding: 18px; border-top: 4px solid var(--accent); }
+      .card h3 { color: var(--primary); margin-bottom: 6px; font-size: 1.02rem; }
+      .card p { color: var(--muted); font-size: .92rem; }
+      .note { margin-top: 32px; background: #eaf6fd; border-radius: 12px; padding: 16px 18px; color: var(--primary); font-size: .92rem; }
+      footer { border-top: 1px solid var(--border); padding: 20px 24px; color: var(--muted); font-size: .85rem; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="tag">AC-SST</div>
+        <h1>Sistema para la investigación y el análisis causal de accidentes laborales</h1>
+        <p>Investigue accidentes con metodologías reconocidas, sustente cada conclusión con evidencias y haga seguimiento a las medidas correctivas y preventivas.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="/admin/">Ingresar a la aplicación web</a>
+          <a class="btn btn-ghost" href="/app/">App de campo (móvil)</a>
+          <a class="btn btn-ghost" href="/api/docs">Documentación de la API</a>
+        </div>
+      </div>
+    </header>
+    <main>
+      <div class="wrap">
+        <h2>Módulos</h2>
+        <div class="grid">
+          {modules.map((m) => (
+            <div class="card">
+              <h3>{m.title}</h3>
+              <p>{m.text}</p>
+            </div>
+          ))}
+        </div>
+        <div class="note">
+          El sistema incluye un <strong>caso demostrativo con datos ficticios</strong>, identificado permanentemente y separado de los registros reales.
+          El asistente no sustituye al investigador: sus sugerencias deben revisarse y no se presentan como conclusiones.
+        </div>
+      </div>
+    </main>
+    <footer><div class="wrap">AC-SST · Investigación de accidentes laborales</div></footer>
+  </body>
+</html>

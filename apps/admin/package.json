@@ -1,5 +1,5 @@
 {
-  "name": "admin",
+  "name": "acsst-web",
   "version": "1.0.0",
   "type": "module",
   "scripts": {
@@ -8,8 +8,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "lucide-react": "^1.92.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.30.6",
+    "recharts": "^2.15.4"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",
